@@ -1,11 +1,17 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { readFile, rename, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
 import { createInterface } from 'node:readline/promises';
 
 const clientId = process.env.X_CLIENT_ID;
 if (!clientId) throw new Error('Missing X_CLIENT_ID');
 const tokenFile = '/data/x-oauth.json';
-const redirectUri = 'http://127.0.0.1:8765/callback';
+const localCallback = 'http://127.0.0.1:8080/callback';
+const redirectUri = process.env.X_REDIRECT_URI || localCallback;
+const redirect = URL.parse(redirectUri);
+if (!redirect || redirect.origin + '/callback' !== redirectUri ||
+    (redirect.protocol !== 'https:' && redirectUri !== localCallback))
+  throw new Error('X_REDIRECT_URI must be an HTTPS URL ending in /callback or the default loopback URL');
 
 type Session = { clientId: string, access: string, refresh: string, expires: number };
 
@@ -54,19 +60,58 @@ if (import.meta.main) {
     response_type: 'code', scope: 'tweet.read users.read offline.access', state,
     code_challenge_method: 'S256', code_challenge: createHash('sha256').update(verifier).digest('base64url')
   }).toString();
-  console.log('ブラウザで開き、転送元のXアカウントで許可してください。\n' + url);
-  const prompt = createInterface({ input: process.stdin, output: process.stdout });
-  try {
-    const input = await prompt.question('移動先のURL全体を貼り付けてください: ');
-    if (!URL.canParse(input.trim())) throw new Error('Invalid callback URL');
-    const callback = new URL(input.trim());
+  const instructions = 'ブラウザで開き、転送元のXアカウントで許可してください。\n' + url;
+  async function authorize(callback: URL) {
     const code = callback.searchParams.get('code');
     if (callback.origin + callback.pathname !== redirectUri || callback.searchParams.get('state') !== state || !code)
       throw new Error('Invalid callback URL, state, or authorization code');
     await exchange(new URLSearchParams({ grant_type: 'authorization_code', redirect_uri: redirectUri,
       code_verifier: verifier, code }));
     console.log('Xの認証情報を保存しました。');
-  } finally {
-    prompt.close();
+  }
+
+  if (process.argv.includes('--listen')) {
+    let processing = false;
+    const server = createServer(async (req, res) => {
+      res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('Referrer-Policy', 'no-referrer');
+      const callback = URL.parse(req.url ?? '', redirectUri);
+      if (req.method !== 'GET' || req.headers.host !== redirect.host ||
+          !callback || callback.origin + callback.pathname !== redirectUri) {
+        res.writeHead(404).end('対象外のリクエストです。');
+        return;
+      }
+      if (!callback.search) {
+        res.end('コールバックの受信準備ができています。端末に表示されたXの認証URLを開いてください。');
+        return;
+      }
+      if (callback.searchParams.get('state') !== state || processing) {
+        res.writeHead(400).end('この認証要求は受け付けられません。');
+        return;
+      }
+      processing = true;
+      try {
+        await authorize(callback);
+        res.end('Xの認証情報を保存しました。このタブを閉じてください。');
+      } catch {
+        res.writeHead(400).end('認証できませんでした。端末で認証コマンドを再実行してください。');
+        console.error('Xの認証に失敗しました。');
+        process.exitCode = 1;
+      } finally {
+        server.close();
+      }
+    });
+    server.listen(8080, '0.0.0.0', () => console.log(instructions));
+  } else {
+    console.log(instructions);
+    const prompt = createInterface({ input: process.stdin, output: process.stdout });
+    try {
+      const input = await prompt.question('移動先のURL全体を貼り付けてください: ');
+      if (!URL.canParse(input.trim())) throw new Error('Invalid callback URL');
+      await authorize(new URL(input.trim()));
+    } finally {
+      prompt.close();
+    }
   }
 }

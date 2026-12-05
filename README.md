@@ -5,7 +5,7 @@ A tool for posting on Misskey, including posts with images.
 
 Docker ComposeではTypeScriptのワーカーを1つ起動します。公開ポートは不要です。C#のWebhookサービスは独立して起動できます。
 
-1. X Developer Consoleで転送元アカウントが所有するアプリの **User authentication settings** を開き、OAuth 2.0を設定します。コールバックURLには `http://127.0.0.1:8765/callback` を完全一致で登録してください。
+1. X Developer Consoleで転送元アカウントが所有するアプリの **User authentication settings** を開き、OAuth 2.0を設定します。コールバックURLには `.env` の `X_REDIRECT_URI` と完全に同じURLを登録してください。既定は `http://127.0.0.1:8080/callback` です。
 2. 次のコマンドで設定ファイルを作ります。**Keys and Tokens → OAuth 2.0 Client ID** を `X_CLIENT_ID` に記入します。Web App / Automated App などのconfidential clientは **OAuth 2.0 Client Secret** も `X_CLIENT_SECRET` に記入します。public clientは空欄です。
 3. Misskeyのホスト名と、アカウント情報の読み取り・ドライブ書き込み・ノート作成が可能なトークンを設定します。
 
@@ -18,10 +18,14 @@ Docker ComposeではTypeScriptのワーカーを1つ起動します。公開ポ�
 ```sh
 docker compose stop poller
 docker compose pull poller
-docker compose run --rm --no-deps poller node oauth.mts
+docker compose run --rm --no-deps -p 127.0.0.1:8080:8080 poller node oauth.mts --listen
 ```
 
-表示されたURLを手元のブラウザで開き、アプリ所有者のXアカウントで許可します。移動先のローカルページは接続エラーで構いません。アドレスバーのURL全体を、認証コマンドが待機する端末にすぐ貼り付けてください。認証コードを含むので共有しないでください。認証完了後に起動します。
+認証コマンドの実行中に登録したコールバックURLを直接開くと受信準備を確認できます。端末に表示されたXの認証URLをブラウザで開いて許可すると、自動でコールバックに戻ります。「Xの認証情報を保存しました」と表示されたら転送ワーカーを起動してください。
+
+公開IPで受信する場合は、例えば `X_REDIRECT_URI=https://203.0.113.10:8080/callback` とし、例のIPを実際の公開IPに置き換えます。そのIPに有効なTLS証明書を持つリバースプロキシで公開IPの8080番を待ち受け、同じホストの `http://127.0.0.1:8080` に転送します。プロキシは公開IPだけにバインドし、元のHost（ポートを含む）とパス・クエリを保持してください。コールバックには認可コードが含まれるので、そのパスのアクセスログは無効にしてください。
+
+ループバックURLを使い、Dockerが別のサーバーで動く場合は、ブラウザを使うPCから `ssh -L 8080:127.0.0.1:8080 user@server` で接続し、そのSSHセッション内で上のコマンドを実行します。手動でURLを貼り付ける従来の方式も `docker compose run --rm --no-deps poller node oauth.mts` で利用できます。
 
 ```sh
 docker compose up -d --no-build poller
