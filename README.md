@@ -18,14 +18,16 @@ Docker ComposeではTypeScriptのワーカーを1つ起動します。公開ポ�
 ```sh
 docker compose stop poller
 docker compose pull poller
-docker compose run --rm --no-deps -p 127.0.0.1:8080:8080 poller node oauth.mts --listen
+docker compose run --rm --no-deps -p 127.0.0.1:18080:8080 poller node oauth.mts --listen
 ```
 
 認証コマンドの実行中に登録したコールバックURLを直接開くと受信準備を確認できます。端末に表示されたXの認証URLをブラウザで開いて許可すると、自動でコールバックに戻ります。「Xの認証情報を保存しました」と表示されたら転送ワーカーを起動してください。
 
-公開IPで受信する場合は、例えば `X_REDIRECT_URI=https://203.0.113.10:8080/callback` とし、例のIPを実際の公開IPに置き換えます。そのIPに有効なTLS証明書を持つリバースプロキシで公開IPの8080番を待ち受け、同じホストの `http://127.0.0.1:8080` に転送します。プロキシは公開IPだけにバインドし、元のHost（ポートを含む）とパス・クエリを保持してください。コールバックには認可コードが含まれるので、そのパスのアクセスログは無効にしてください。
+公開ドメインで受信する例は `X_REDIRECT_URI=https://post.inokashiraskey.jp/callback` です。ホスト上のHTTPSプロキシから `http://127.0.0.1:18080/callback` に元のHostとクエリを保持して転送します。ローカルのブラウザからプロキシなしで直接受ける場合は、Xと `X_REDIRECT_URI` のループバックURLを既定の8080番にそろえ、上のポート指定を `127.0.0.1:8080:8080` にします。
 
-ループバックURLを使い、Dockerが別のサーバーで動く場合は、ブラウザを使うPCから `ssh -L 8080:127.0.0.1:8080 user@server` で接続し、そのSSHセッション内で上のコマンドを実行します。手動でURLを貼り付ける従来の方式も `docker compose run --rm --no-deps poller node oauth.mts` で利用できます。
+公開IPで受信する場合は、例えば `X_REDIRECT_URI=https://203.0.113.10:8080/callback` とし、例のIPを実際の公開IPに置き換えます。そのIPに有効なTLS証明書を持つリバースプロキシで公開IPの8080番を待ち受け、同じホストの `http://127.0.0.1:18080` に転送します。プロキシは公開IPだけにバインドし、元のHost（ポートを含む）とパス・クエリを保持してください。コールバックには認可コードが含まれるので、そのパスのアクセスログは無効にしてください。
+
+ループバックURLを使い、Dockerが別のサーバーで動く場合は、ブラウザを使うPCから `ssh -L 8080:127.0.0.1:18080 user@server` で接続し、そのSSHセッション内で上のコマンドを実行します。手動でURLを貼り付ける従来の方式も `docker compose run --rm --no-deps poller node oauth.mts` で利用できます。
 
 ```sh
 docker compose up -d --no-build poller
