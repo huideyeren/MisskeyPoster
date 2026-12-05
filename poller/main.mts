@@ -1,4 +1,4 @@
-import { createHmac, randomBytes } from 'node:crypto';
+import { accessToken } from './oauth.mts';
 import { readFile, rename, writeFile } from 'node:fs/promises';
 import { setTimeout as sleep } from 'node:timers/promises';
 
@@ -7,23 +7,16 @@ function required(name: string) {
   if (!value) throw new Error('Missing ' + name);
   return value;
 }
-const key = required('X_API_KEY');
-const secret = required('X_API_SECRET');
-const token = required('X_ACCESS_TOKEN');
-const tokenSecret = required('X_ACCESS_TOKEN_SECRET');
 const host = required('MISSKEY_HOST');
 if (!/^[a-z0-9.-]+(:\d+)?$/i.test(host)) throw new Error('Invalid MISSKEY_HOST');
 const miToken = required('MISSKEY_TOKEN');
 const keywords = (process.env.SENSITIVE_KEYWORD ?? 'お清楚ふぉと')
   .split(',').map(word => word.trim()).filter(Boolean);
 const stateFile = '/data/cursor.json';
-const encode = (s: string) => encodeURIComponent(s).replace(/[!'()*]/g,
-  c => '%' + c.charCodeAt(0).toString(16).toUpperCase());
-
 async function request(url: string | URL, init: RequestInit = {}) {
   const response = await fetch(url, { ...init, redirect: 'error', signal: AbortSignal.timeout(90000) });
   if (!response.ok) {
-    const error = new Error(new URL(url).pathname + ' HTTP ' + response.status);
+    const error = Object.assign(new Error(new URL(url).pathname + ' HTTP ' + response.status), { status: response.status });
     const reset = Number(response.headers.get('x-rate-limit-reset')) * 1000;
     const retry = Number(response.headers.get('retry-after')) * 1000;
     if (response.status === 429) throw Object.assign(error, { delay: Math.max(reset - Date.now(), retry) });
@@ -34,16 +27,17 @@ async function request(url: string | URL, init: RequestInit = {}) {
 
 async function xGet(path: string, query: Record<string, string>) {
   const base = 'https://api.x.com/2/' + path;
-  const oauth: Record<string, string> = {
-    oauth_consumer_key: key, oauth_token: token, oauth_signature_method: 'HMAC-SHA1',
-    oauth_timestamp: String(Math.floor(Date.now() / 1000)), oauth_nonce: randomBytes(16).toString('hex'),
-    oauth_version: '1.0'
-  };
-  const params = Object.entries({ ...query, ...oauth }).map(([k,v]) => encode(k) + '=' + encode(v)).sort().join('&');
-  oauth.oauth_signature = createHmac('sha1', encode(secret) + '&' + encode(tokenSecret))
-    .update(['GET', encode(base), encode(params)].join('&')).digest('base64');
-  const authorization = 'OAuth ' + Object.entries(oauth).map(([k,v]) => k + '="' + encode(v) + '"').join(', ');
-  const result = await (await request(base + '?' + new URLSearchParams(query), { headers: { authorization } })).json();
+  const url = base + '?' + new URLSearchParams(query);
+  const get = (token: string) => request(url, { headers: { authorization: 'Bearer ' + token } });
+  const token = await accessToken();
+  let response: Response;
+  try {
+    response = await get(token);
+  } catch (error) {
+    if ((error as { status?: number }).status !== 401) throw error;
+    response = await get(await accessToken(true));
+  }
+  const result = await response.json();
   if (result.errors?.length) throw new Error('Incomplete X response for ' + path);
   return result;
 }

@@ -5,19 +5,30 @@ A tool for posting on Misskey, including posts with images.
 
 Docker ComposeではTypeScriptのワーカーを1つ起動します。公開ポートは不要です。C#のWebhookサービスは独立して起動できます。
 
-1. X Developer Consoleで転送元アカウントが所有するアプリを選び、読み取り権限のOAuth 1.0a Consumer Key／Secretと、その所有者のAccess Token／Secretを用意します。Owned Readの対象は認証ユーザー自身のタイムラインです。[X公式料金表](https://docs.x.com/x-api/getting-started/pricing)
-2. Misskeyでアカウント情報の読み取り、ドライブへの書き込み、ノート作成が可能なトークンを発行します。
-3. 次のコマンドで設定ファイルを作り、エディタで各キーと転送先のホスト名を記入します。
+1. X Developer Consoleで転送元アカウントが所有するアプリの **User authentication settings** を開き、OAuth 2.0を設定します。コールバックURLには `http://127.0.0.1:8765/callback` を完全一致で登録してください。
+2. 次のコマンドで設定ファイルを作ります。**Keys and Tokens → OAuth 2.0 Client ID** を `X_CLIENT_ID` に記入します。Web App / Automated App などのconfidential clientは **OAuth 2.0 Client Secret** も `X_CLIENT_SECRET` に記入します。public clientは空欄です。
+3. Misskeyのホスト名と、アカウント情報の読み取り・ドライブ書き込み・ノート作成が可能なトークンを設定します。
 
 ```sh
 (umask 077 && cp -n .env.example .env)
 ```
 
+初回認証または再認証は運用先のComposeディレクトリで行います。既存のワーカーは先に停止します。
+
 ```sh
+docker compose stop poller
 docker compose pull poller
+docker compose run --rm --no-deps poller node oauth.mts
+```
+
+表示されたURLを手元のブラウザで開き、アプリ所有者のXアカウントで許可します。移動先のローカルページは接続エラーで構いません。アドレスバーのURL全体を、認証コマンドが待機する端末にすぐ貼り付けてください。認証コードを含むので共有しないでください。認証完了後に起動します。
+
+```sh
 docker compose up -d --no-build poller
 docker compose logs -f poller
 ```
+
+ユーザートークンと更新トークンは名前付きボリューム内の `/data/x-oauth.json` に保存し、有効期限前に自動更新します。既存の転送済みIDは同じボリュームから引き継ぎます。アクセス許可を取り消した場合は再認証してください。[X公式のOAuth 2.0手順](https://docs.x.com/fundamentals/authentication/oauth-2-0/authorization-code)・[Owned Readの適用条件](https://docs.x.com/x-api/getting-started/pricing)
 
 GitHub Actionsは `main` へのpush後に `ghcr.io/huideyeren/misskeyposter` のAMD64・ARM64イメージを配布します。既定タグは `latest` です。特定版を使う場合は、.envに `POLLER_TAG=sha-<コミットの完全なSHA>` を指定します。パッケージが非公開の場合は、取得前に `docker login ghcr.io` で読み取り権限（`read:packages`）のあるclassic PATを使ってログインしてください。
 
