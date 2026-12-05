@@ -14,9 +14,12 @@ Docker ComposeではTypeScriptのワーカーを1つ起動します。公開ポ�
 ```
 
 ```sh
-docker compose up -d --build
+docker compose pull poller
+docker compose up -d --no-build poller
 docker compose logs -f poller
 ```
+
+GitHub Actionsは `main` へのpush後に `ghcr.io/huideyeren/misskeyposter` のAMD64・ARM64イメージを配布します。既定タグは `latest` です。特定版を使う場合は、.envに `POLLER_TAG=sha-<コミットの完全なSHA>` を指定します。パッケージが非公開の場合は、取得前に `docker login ghcr.io` で読み取り権限（`read:packages`）のあるclassic PATを使ってログインしてください。
 
 初回認証が完了した時刻を開始点とし、以後の投稿を古い順に転送します。返信・リポストは除き、引用投稿は対象に含めます。写真は代替テキスト付きでアップロードし、動画・GIFは元投稿へのリンクで共有します。すべての転送ノートで、本文末尾に改行してXの元投稿URLを付けます。通常は公開投稿です。本文にキーワードが含まれる場合はCW・ホーム公開とし、写真にセンシティブ指定を付けます。X側のセンシティブ指定も写真に反映します。
 

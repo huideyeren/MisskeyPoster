@@ -1,5 +1,6 @@
 services:
   poller:
+    image: ghcr.io/huideyeren/misskeyposter:${POLLER_TAG:-latest}
     build: ./poller
     restart: unless-stopped
     env_file: .env
