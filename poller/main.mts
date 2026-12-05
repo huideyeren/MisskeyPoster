@@ -78,7 +78,7 @@ async function forward(post: Post, media: Map<string, Media>) {
   text += '\nhttps://x.com/i/web/status/' + post.id;
   const note = await (await request('https://' + host + '/api/notes/create', {
     method: 'POST', headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ i: miToken, text, cw, visibility: cw ? 'home' : 'public', fileIds: files })
+    body: JSON.stringify({ i: miToken, text, cw, visibility: cw ? 'home' : 'public', ...(files.length ? { fileIds: files } : {}) })
   })).json();
   if (!note.createdNote?.id) throw new Error('Missing Misskey note ID');
   console.log('Forwarded', post.id, note.createdNote.id);
@@ -107,7 +107,12 @@ async function poll(cursor: Cursor) {
     const createdAt = Date.parse(post.created_at);
     if (!Number.isFinite(createdAt)) throw new Error('Missing creation time for ' + post.id);
     if (createdAt < cutoff || (cursor.since && BigInt(post.id) <= BigInt(cursor.since))) continue;
-    await forward(post, media);
+    try {
+      await forward(post, media);
+    } catch (error) {
+      console.error('Failed to forward X post', post.id);
+      throw error;
+    }
     const next = { ...cursor, since: post.id, sinceCreatedAt: post.created_at };
     await save(next);
     Object.assign(cursor, next);
