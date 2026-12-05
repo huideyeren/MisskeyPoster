@@ -49,9 +49,9 @@ async function xGet(path: string, query: Record<string, string>) {
 }
 
 type Media = { media_key: string, type: string, url?: string, alt_text?: string };
-type Post = { id: string, text: string, note_tweet?: { text: string }, possibly_sensitive?: boolean,
+type Post = { id: string, created_at: string, text: string, note_tweet?: { text: string }, possibly_sensitive?: boolean,
   attachments?: { media_keys?: string[] } };
-type Cursor = { user: string, destination: string, start: string, since?: string };
+type Cursor = { user: string, destination: string, start: string, since?: string, sinceCreatedAt?: string };
 
 async function save(cursor: Cursor) {
   await writeFile(stateFile + '.tmp', JSON.stringify(cursor), { mode: 0o600, flush: true });
@@ -91,9 +91,15 @@ async function forward(post: Post, media: Map<string, Media>) {
 }
 
 async function poll(cursor: Cursor) {
-  const query = { ...(cursor.since ? { since_id: cursor.since } : { start_time: cursor.start }),
+  const cutoff = Math.max(Date.parse(cursor.start), Date.now() - 60 * 60 * 1000);
+  const recentCursor = cursor.since && Date.parse(cursor.sinceCreatedAt ?? '') >= cutoff;
+  // X accepts whole seconds. Check the exact millisecond boundary before forwarding.
+  const startTime = new Date(cutoff).toISOString().replace(/\.\d{3}Z$/, 'Z');
+  const bounds: Record<string, string> = recentCursor && cursor.since
+    ? { since_id: cursor.since } : { start_time: startTime };
+  const query = { ...bounds,
     max_results: '100', exclude: 'retweets,replies', expansions: 'attachments.media_keys',
-    'tweet.fields': 'attachments,note_tweet,possibly_sensitive', 'media.fields': 'type,url,alt_text' };
+    'tweet.fields': 'attachments,note_tweet,possibly_sensitive,created_at', 'media.fields': 'type,url,alt_text' };
   const posts = new Map<string, Post>();
   const media = new Map<string, Media>();
   let page: string | undefined;
@@ -104,9 +110,13 @@ async function poll(cursor: Cursor) {
     page = result.meta?.next_token;
   } while (page);
   for (const post of [...posts.values()].sort((a,b) => BigInt(a.id) < BigInt(b.id) ? -1 : 1)) {
+    const createdAt = Date.parse(post.created_at);
+    if (!Number.isFinite(createdAt)) throw new Error('Missing creation time for ' + post.id);
+    if (createdAt < cutoff || (cursor.since && BigInt(post.id) <= BigInt(cursor.since))) continue;
     await forward(post, media);
-    await save({ ...cursor, since: post.id });
-    cursor.since = post.id;
+    const next = { ...cursor, since: post.id, sinceCreatedAt: post.created_at };
+    await save(next);
+    Object.assign(cursor, next);
   }
 }
 
