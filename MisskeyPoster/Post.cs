@@ -15,7 +15,8 @@ public class PictPost
      public required string I { get; set; }
      public required string Text { get; set; }
      public string? Cw { get; set; } = null;
-     public required Uri MediaUrl { get; set; }
+     public Uri? MediaUrl { get; set; }
+     public Uri[]? MediaUrls { get; set; }
 }
 
 public class Renote

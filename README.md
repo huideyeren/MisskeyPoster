@@ -1,7 +1,40 @@
 # MisskeyPoster
 A tool for posting on Misskey, including posts with images.
 
-## Build and run
+## Xの自分の投稿を5分ごとにMisskeyへ転送する
+
+Docker ComposeではTypeScriptのワーカーを1つ起動します。公開ポートは不要です。C#のWebhookサービスは独立して起動できます。
+
+1. X Developer Consoleで転送元アカウントが所有するアプリを選び、読み取り権限のOAuth 1.0a Consumer Key／Secretと、その所有者のAccess Token／Secretを用意します。Owned Readの対象は認証ユーザー自身のタイムラインです。[X公式料金表](https://docs.x.com/x-api/getting-started/pricing)
+2. Misskeyでアカウント情報の読み取り、ドライブへの書き込み、ノート作成が可能なトークンを発行します。
+3. 次のコマンドで設定ファイルを作り、エディタで各キーと転送先のホスト名を記入します。
+
+```sh
+(umask 077 && cp -n .env.example .env)
+```
+
+```sh
+docker compose up -d --build
+docker compose logs -f poller
+```
+
+初回認証が完了した時刻を開始点とし、以後の投稿を古い順に転送します。返信・リポストは除き、引用投稿は対象に含めます。写真は代替テキスト付きでアップロードし、動画・GIFは元投稿へのリンクで共有します。すべての転送ノートで、本文末尾に改行してXの元投稿URLを付けます。通常は公開投稿です。本文にキーワードが含まれる場合はCW・ホーム公開とし、写真にセンシティブ指定を付けます。X側のセンシティブ指定も写真に反映します。
+
+転送済みIDは名前付きボリュームに保存します。同じボリュームを使って1インスタンスで運用してください。`docker compose down` の後も続きから再開できます。`down -v` は記録を消去します。失敗した投稿は次回再試行します。Misskeyが投稿を受け付けた直後の通信断や異常終了では重複する場合があり、画像アップロード後の失敗ではドライブに画像が残る場合があります。長期停止後の復旧範囲はXのタイムラインで取得できる範囲です。
+
+X転送と画像Webhookのキーワードは、環境変数 `SENSITIVE_KEYWORD=お清楚ふぉと,閲覧注意` のように半角カンマで指定します。各語の前後の空白と空の項目は無視します。複数一致した場合は設定順で最初の語をCWに使います。未設定時は「お清楚ふぉと」、空欄ならキーワード判定は無効です。
+
+切り替え時は、IFTTTで同じX投稿をMisskeyにも送る経路があれば、その経路だけ停止してください。
+
+## Webhookで画像をまとめて投稿する
+
+`POST /postPict` の `mediaUrls` に1～10枚の画像URLを指定すると、配列順に1つのノートに添付します。従来の1枚用の `mediaUrl` も利用できます。両方の指定、空配列、11枚以上はHTTP 400になります。
+
+```json
+{"i":"MISSKEY_TOKEN","text":"井の頭公園の写真","mediaUrls":["https://example.org/park.jpg","https://example.org/pond.jpg"]}
+```
+
+## Webhook service: build and run
 
 Requires a stable .NET 10 SDK, or Docker. SDK selection permits newer .NET 10
 feature bands and security patches while staying on .NET 10.
