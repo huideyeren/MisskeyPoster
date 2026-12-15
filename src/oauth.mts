@@ -5,16 +5,19 @@ import { createInterface } from 'node:readline/promises';
 
 const clientId = process.env.X_CLIENT_ID;
 if (!clientId) throw new Error('Missing X_CLIENT_ID');
-const tokenFile = '/data/x-oauth.json';
+const tokenFile = (process.env.DATA_DIR || '/data') + '/x-oauth.json';
 const localCallback = 'http://127.0.0.1:8080/callback';
 const redirectUri = process.env.X_REDIRECT_URI || localCallback;
-const redirect = URL.parse(redirectUri);
+export const redirect = URL.parse(redirectUri);
 if (!redirect || redirect.origin + '/callback' !== redirectUri ||
-    (redirect.protocol !== 'https:' && redirectUri !== localCallback))
+    (redirect.protocol !== 'https:' && redirectUri !== localCallback && redirectUri !== 'http://127.0.0.1:18080/callback'))
   throw new Error('X_REDIRECT_URI must be an HTTPS URL ending in /callback or the default loopback URL');
+
+export class AuthorizationRequired extends Error {}
 
 type Session = { clientId: string, access: string, refresh: string, expires: number };
 
+/** 認可コードまたは更新トークンを交換し、認証情報を安全に置換する。 */
 async function exchange(params: URLSearchParams, previousRefresh?: string): Promise<Session> {
   const headers = new Headers();
   const secret = process.env.X_CLIENT_SECRET;
@@ -23,6 +26,8 @@ async function exchange(params: URLSearchParams, previousRefresh?: string): Prom
   const response = await fetch('https://api.x.com/2/oauth2/token', {
     method: 'POST', headers, body: params, redirect: 'error', signal: AbortSignal.timeout(30000)
   });
+  if (previousRefresh && response.status === 400 && (await response.json().catch(() => null))?.error === 'invalid_grant')
+    throw new AuthorizationRequired();
   if (!response.ok) throw new Error('X token exchange HTTP ' + response.status +
     (response.status === 400 ? ' — run the authorization command again if consent has expired' : ''));
   const result = await response.json();
@@ -37,22 +42,26 @@ async function exchange(params: URLSearchParams, previousRefresh?: string): Prom
   return session;
 }
 
+/** 保存済みの認証を読み、失効の1分前から更新する。 */
 export async function accessToken(forceRefresh = false) {
   let session: Session;
   try {
     session = JSON.parse(await readFile(tokenFile, 'utf8'));
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw new Error('Run the X authorization command first (see README)');
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw new AuthorizationRequired();
     throw error;
   }
-  if (session.clientId !== clientId || !session.refresh) throw new Error('Run X authorization for this client');
+  if (session.clientId !== clientId || !session.refresh) throw new AuthorizationRequired();
   if (forceRefresh || session.expires <= Date.now() + 60000) {
     session = await exchange(new URLSearchParams({ grant_type: 'refresh_token', refresh_token: session.refresh }), session.refresh);
   }
   return session.access;
 }
 
-if (import.meta.main) {
+/** 認証要求ごとにPKCEとstateを発行し、保存完了をワーカーに通知する。 */
+export function beginAuthorization() {
+  const { promise: completed, resolve } = Promise.withResolvers<void>();
+  let busy = false;
   const verifier = randomBytes(48).toString('base64url');
   const state = randomBytes(32).toString('base64url');
   const url = new URL('https://x.com/i/oauth2/authorize');
@@ -61,15 +70,28 @@ if (import.meta.main) {
     code_challenge_method: 'S256', code_challenge: createHash('sha256').update(verifier).digest('base64url')
   }).toString();
   const instructions = 'ブラウザで開き、転送元のXアカウントで許可してください。\n' + url;
+  /** 戻り先とstateを照合し、同じ認証要求の並行処理と再利用を防ぐ。 */
   async function authorize(callback: URL) {
     const code = callback.searchParams.get('code');
     if (callback.origin + callback.pathname !== redirectUri || callback.searchParams.get('state') !== state || !code)
       throw new Error('Invalid callback URL, state, or authorization code');
-    await exchange(new URLSearchParams({ grant_type: 'authorization_code', redirect_uri: redirectUri,
-      code_verifier: verifier, code }));
+    if (busy) throw new Error('Authorization already used');
+    busy = true;
+    try {
+      await exchange(new URLSearchParams({ grant_type: 'authorization_code', redirect_uri: redirectUri,
+        code_verifier: verifier, code }));
+    } catch (error) {
+      busy = false;
+      throw error;
+    }
     console.log('Xの認証情報を保存しました。');
+    resolve();
   }
+  return { instructions, authorize, state, completed };
+}
 
+if (import.meta.main) {
+  const { instructions, authorize, state } = beginAuthorization();
   if (process.argv.includes('--listen')) {
     let processing = false;
     const server = createServer(async (req, res) => {

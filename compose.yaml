@@ -1,7 +1,7 @@
 services:
   post:
     image: ghcr.io/huideyeren/misskeyposter:${POLLER_TAG:-latest}
-    build: ./poller
+    build: .
     ports:
       - "127.0.0.1:18080:8080"
     restart: unless-stopped

@@ -1,6 +1,9 @@
-bin/
-obj/
-/packages/
-riderModule.iml
-/_ReSharper.Caches/
+node_modules/
 .env
+.DS_Store
+.idea/
+coverage/
+dist/
+/MisskeyPoster/bin/
+/MisskeyPoster/obj/
+/MisskeyPoster/out/

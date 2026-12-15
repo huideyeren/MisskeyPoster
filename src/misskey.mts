@@ -1,3 +1,4 @@
+/** 必須の環境変数が空なら起動時に検出する。 */
 function required(name: string) {
   const value = process.env[name];
   if (!value) throw new Error('Missing ' + name);
@@ -9,6 +10,7 @@ export const miToken = required('MISSKEY_TOKEN');
 export const keywords = (process.env.SENSITIVE_KEYWORD ?? 'お清楚ふぉと')
   .split(',').map(word => word.trim()).filter(Boolean);
 
+/** 外部APIのタイムアウトとレート制限の待ち時間を統一する。 */
 export async function request(url: string | URL, init: RequestInit = {}) {
   const response = await fetch(url, { ...init, redirect: 'error', signal: AbortSignal.timeout(90000) });
   if (!response.ok) {
@@ -21,6 +23,7 @@ export async function request(url: string | URL, init: RequestInit = {}) {
   return response;
 }
 
+/** 呼び出し元のトークンでMisskeyのJSON APIを実行する。 */
 export async function misskey(token: string, path: string, fields: Record<string, unknown> = {}) {
   return request('https://' + host + '/api/' + path, {
     method: 'POST', headers: { 'content-type': 'application/json' },
@@ -28,6 +31,7 @@ export async function misskey(token: string, path: string, fields: Record<string
   });
 }
 
+/** 画像と代替テキストをドライブに登録し、添付用IDを返す。 */
 export async function upload(token: string, photo: Blob, url: URL, sensitive: boolean, alt?: string) {
   const form = new FormData();
   form.set('i', token);
@@ -39,6 +43,7 @@ export async function upload(token: string, photo: Blob, url: URL, sensitive: bo
   return file.id as string;
 }
 
+/** CWに応じて公開範囲を決め、添付がある場合だけfileIdsを送る。 */
 export async function createNote(token: string, text: string, cw: string | null, files: string[] = []) {
   const response = await misskey(token, 'notes/create', {
     text, cw, visibility: cw === null ? 'public' : 'home',

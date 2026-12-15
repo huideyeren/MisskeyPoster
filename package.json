@@ -1,0 +1,29 @@
+{
+  "name": "misskeyposter",
+  "private": true,
+  "scripts": {
+    "test": "npm run test:node && npm run test:jest",
+    "test:node": "node --test tests/*.test.mjs",
+    "test:jest": "node --experimental-vm-modules node_modules/jest/bin/jest.js --runInBand",
+    "start": "node src/main.mts"
+  },
+  "dependencies": {
+    "@hono/node-server": "1.19.17",
+    "hono": "4.13.1",
+    "redoc": "2.5.4"
+  },
+  "devDependencies": {
+    "jest": "^30.2.0"
+  },
+  "jest": {
+    "testMatch": [
+      "**/tests/*.spec.mjs"
+    ],
+    "extensionsToTreatAsEsm": [
+      ".mts"
+    ],
+    "transform": {
+      "\\.mts$": "<rootDir>/tests/strip-types.cjs"
+    }
+  }
+}

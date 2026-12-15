@@ -24,6 +24,7 @@ export class ImageError extends Error {
   status: number;
 }
 
+/** 認証情報を含まないHTTP(S)の画像URLだけを受け付ける。 */
 export function imageUrl(value: unknown) {
   const url = typeof value === 'string' ? URL.parse(value) : null;
   if (!url || !['https:', 'http:'].includes(url.protocol) || url.username || url.password)
@@ -31,6 +32,7 @@ export function imageUrl(value: unknown) {
   return url;
 }
 
+/** 転送先ごとに接続先IPを検査し、容量を制限して画像を取得する。 */
 export async function download(url: URL, signal: AbortSignal): Promise<Blob> {
   for (let redirects = 0; redirects <= 5; redirects++) {
     const host = url.hostname.replace(/^\[|\]$/g, '');
