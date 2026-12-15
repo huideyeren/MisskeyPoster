@@ -1,6 +1,9 @@
 services:
-  poller:
+  post:
+    image: ghcr.io/huideyeren/misskeyposter:${POLLER_TAG:-latest}
     build: ./poller
+    ports:
+      - "127.0.0.1:18080:8080"
     restart: unless-stopped
     env_file: .env
     read_only: true

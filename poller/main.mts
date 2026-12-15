@@ -1,57 +1,33 @@
-import { createHmac, randomBytes } from 'node:crypto';
+import { accessToken, AuthorizationRequired, beginAuthorization } from './oauth.mts';
 import { readFile, rename, writeFile } from 'node:fs/promises';
 import { setTimeout as sleep } from 'node:timers/promises';
 
-function required(name: string) {
-  const value = process.env[name];
-  if (!value) throw new Error('Missing ' + name);
-  return value;
-}
-const key = required('X_API_KEY');
-const secret = required('X_API_SECRET');
-const token = required('X_ACCESS_TOKEN');
-const tokenSecret = required('X_ACCESS_TOKEN_SECRET');
-const host = required('MISSKEY_HOST');
-if (!/^[a-z0-9.-]+(:\d+)?$/i.test(host)) throw new Error('Invalid MISSKEY_HOST');
-const miToken = required('MISSKEY_TOKEN');
-const keywords = (process.env.SENSITIVE_KEYWORD ?? 'お清楚ふぉと')
-  .split(',').map(word => word.trim()).filter(Boolean);
-const stateFile = '/data/cursor.json';
-const encode = (s: string) => encodeURIComponent(s).replace(/[!'()*]/g,
-  c => '%' + c.charCodeAt(0).toString(16).toUpperCase());
+import { host, miToken, keywords, request, upload, createNote, misskey } from './misskey.mts';
+import { serve } from './server.mts';
 
-async function request(url: string | URL, init: RequestInit = {}) {
-  const response = await fetch(url, { ...init, redirect: 'error', signal: AbortSignal.timeout(90000) });
-  if (!response.ok) {
-    const error = new Error(new URL(url).pathname + ' HTTP ' + response.status);
-    const reset = Number(response.headers.get('x-rate-limit-reset')) * 1000;
-    const retry = Number(response.headers.get('retry-after')) * 1000;
-    if (response.status === 429) throw Object.assign(error, { delay: Math.max(reset - Date.now(), retry) });
-    throw error;
-  }
-  return response;
-}
+const stateFile = '/data/cursor.json';
 
 async function xGet(path: string, query: Record<string, string>) {
   const base = 'https://api.x.com/2/' + path;
-  const oauth: Record<string, string> = {
-    oauth_consumer_key: key, oauth_token: token, oauth_signature_method: 'HMAC-SHA1',
-    oauth_timestamp: String(Math.floor(Date.now() / 1000)), oauth_nonce: randomBytes(16).toString('hex'),
-    oauth_version: '1.0'
-  };
-  const params = Object.entries({ ...query, ...oauth }).map(([k,v]) => encode(k) + '=' + encode(v)).sort().join('&');
-  oauth.oauth_signature = createHmac('sha1', encode(secret) + '&' + encode(tokenSecret))
-    .update(['GET', encode(base), encode(params)].join('&')).digest('base64');
-  const authorization = 'OAuth ' + Object.entries(oauth).map(([k,v]) => k + '="' + encode(v) + '"').join(', ');
-  const result = await (await request(base + '?' + new URLSearchParams(query), { headers: { authorization } })).json();
+  const url = base + '?' + new URLSearchParams(query);
+  const get = (token: string) => request(url, { headers: { authorization: 'Bearer ' + token } });
+  const token = await accessToken();
+  let response: Response;
+  try {
+    response = await get(token);
+  } catch (error) {
+    if ((error as { status?: number }).status !== 401) throw error;
+    response = await get(await accessToken(true));
+  }
+  const result = await response.json();
   if (result.errors?.length) throw new Error('Incomplete X response for ' + path);
   return result;
 }
 
 type Media = { media_key: string, type: string, url?: string, alt_text?: string };
-type Post = { id: string, text: string, note_tweet?: { text: string }, possibly_sensitive?: boolean,
+type Post = { id: string, created_at: string, text: string, note_tweet?: { text: string }, possibly_sensitive?: boolean,
   attachments?: { media_keys?: string[] } };
-type Cursor = { user: string, destination: string, start: string, since?: string };
+type Cursor = { user: string, destination: string, start: string, since?: string, sinceCreatedAt?: string };
 
 async function save(cursor: Cursor) {
   await writeFile(stateFile + '.tmp', JSON.stringify(cursor), { mode: 0o600, flush: true });
@@ -72,28 +48,23 @@ async function forward(post: Post, media: Map<string, Media>) {
     const url = new URL(item.url!);
     if (url.origin !== 'https://pbs.twimg.com') throw new Error('Unexpected photo source');
     const photo = await (await request(url)).blob();
-    const form = new FormData();
-    form.set('i', miToken);
-    form.set('isSensitive', String(Boolean(cw || post.possibly_sensitive)));
-    if (item.alt_text) form.set('comment', item.alt_text);
-    form.set('file', photo, url.pathname.split('/').pop() || 'photo');
-    const file = await (await request('https://' + host + '/api/drive/files/create', { method: 'POST', body: form })).json();
-    if (!file.id) throw new Error('Missing Misskey file ID');
-    files.push(file.id);
+    files.push(await upload(miToken, photo, url, Boolean(cw || post.possibly_sensitive), item.alt_text));
   }
   text += '\nhttps://x.com/i/web/status/' + post.id;
-  const note = await (await request('https://' + host + '/api/notes/create', {
-    method: 'POST', headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ i: miToken, text, cw, visibility: cw ? 'home' : 'public', fileIds: files })
-  })).json();
-  if (!note.createdNote?.id) throw new Error('Missing Misskey note ID');
-  console.log('Forwarded', post.id, note.createdNote.id);
+  const noteId = await createNote(miToken, text, cw, files);
+  console.log('Forwarded', post.id, noteId);
 }
 
 async function poll(cursor: Cursor) {
-  const query = { ...(cursor.since ? { since_id: cursor.since } : { start_time: cursor.start }),
+  const cutoff = Math.max(Date.parse(cursor.start), Date.now() - 60 * 60 * 1000);
+  const recentCursor = cursor.since && Date.parse(cursor.sinceCreatedAt ?? '') >= cutoff;
+  // X accepts whole seconds. Check the exact millisecond boundary before forwarding.
+  const startTime = new Date(cutoff).toISOString().replace(/\.\d{3}Z$/, 'Z');
+  const bounds: Record<string, string> = recentCursor && cursor.since
+    ? { since_id: cursor.since } : { start_time: startTime };
+  const query = { ...bounds,
     max_results: '100', exclude: 'retweets,replies', expansions: 'attachments.media_keys',
-    'tweet.fields': 'attachments,note_tweet,possibly_sensitive', 'media.fields': 'type,url,alt_text' };
+    'tweet.fields': 'attachments,note_tweet,possibly_sensitive,created_at', 'media.fields': 'type,url,alt_text' };
   const posts = new Map<string, Post>();
   const media = new Map<string, Media>();
   let page: string | undefined;
@@ -104,34 +75,59 @@ async function poll(cursor: Cursor) {
     page = result.meta?.next_token;
   } while (page);
   for (const post of [...posts.values()].sort((a,b) => BigInt(a.id) < BigInt(b.id) ? -1 : 1)) {
-    await forward(post, media);
-    await save({ ...cursor, since: post.id });
-    cursor.since = post.id;
+    const createdAt = Date.parse(post.created_at);
+    if (!Number.isFinite(createdAt)) throw new Error('Missing creation time for ' + post.id);
+    if (createdAt < cutoff || (cursor.since && BigInt(post.id) <= BigInt(cursor.since))) continue;
+    try {
+      await forward(post, media);
+    } catch (error) {
+      console.error('Failed to forward X post', post.id);
+      throw error;
+    }
+    const next = { ...cursor, since: post.id, sinceCreatedAt: post.created_at };
+    await save(next);
+    Object.assign(cursor, next);
   }
 }
 
-const { data: user } = await xGet('users/me', { 'user.fields': 'protected' });
-if (!user?.id || user.protected !== false) throw new Error('A public X account is required');
-const { id: destinationId } = await (await request('https://' + host + '/api/i', {
-  method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ i: miToken })
-})).json();
-if (!destinationId) throw new Error('Missing Misskey account ID');
-const destination = host + '/' + destinationId;
-let cursor: Cursor;
-try {
-  cursor = JSON.parse(await readFile(stateFile, 'utf8'));
-  if (cursor.user !== user.id || cursor.destination !== destination || !Date.parse(cursor.start)
-      || (cursor.since !== undefined && !/^\d+$/.test(cursor.since))) throw new Error('Invalid cursor or account changed');
-} catch (error) {
-  if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-  cursor = { user: user.id, destination, start: new Date().toISOString().replace(/\.\d{3}Z$/, 'Z') };
-  await save(cursor);
+async function initialize(): Promise<Cursor> {
+  const { data: user } = await xGet('users/me', { 'user.fields': 'protected' });
+  if (!user?.id || user.protected !== false) throw new Error('A public X account is required');
+  const { id: destinationId } = await (await misskey(miToken, 'i')).json();
+  if (!destinationId) throw new Error('Missing Misskey account ID');
+  const destination = host + '/' + destinationId;
+  let cursor: Cursor;
+  try {
+    cursor = JSON.parse(await readFile(stateFile, 'utf8'));
+    if (cursor.user !== user.id || cursor.destination !== destination || !Date.parse(cursor.start)
+        || (cursor.since !== undefined && !/^\d+$/.test(cursor.since))) throw new Error('Invalid cursor or account changed');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    cursor = { user: user.id, destination, start: new Date().toISOString().replace(/\.\d{3}Z$/, 'Z') };
+    await save(cursor);
+  }
+  console.log('Polling X account', user.id, 'for', destination);
+  return cursor;
 }
-console.log('Polling X account', user.id, 'for', destination);
+
+let pending: ReturnType<typeof beginAuthorization> | undefined;
+serve(() => pending).listen(8080, '0.0.0.0', () => console.log('Listening on port 8080'));
+
+let cursor: Cursor | undefined;
 while (true) {
   let delay = 300000;
-  try { await poll(cursor); }
-  catch (error) {
+  try {
+    cursor ??= await initialize();
+    await poll(cursor);
+  } catch (error) {
+    if (error instanceof AuthorizationRequired) {
+      cursor = undefined;
+      pending = beginAuthorization();
+      console.log(pending.instructions);
+      await pending.completed;
+      pending = undefined;
+      continue;
+    }
     console.error(error instanceof Error ? error.message : 'Polling failed');
     delay = Math.max(delay, Number((error as { delay?: number }).delay) || 0);
   }
