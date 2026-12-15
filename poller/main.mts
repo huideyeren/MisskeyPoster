@@ -1,11 +1,29 @@
-import { accessToken, AuthorizationRequired, beginAuthorization } from './oauth.mts';
+import { accessToken } from './oauth.mts';
 import { readFile, rename, writeFile } from 'node:fs/promises';
 import { setTimeout as sleep } from 'node:timers/promises';
 
-import { host, miToken, keywords, request, upload, createNote, misskey } from './misskey.mts';
-import { serve } from './server.mts';
-
+function required(name: string) {
+  const value = process.env[name];
+  if (!value) throw new Error('Missing ' + name);
+  return value;
+}
+const host = required('MISSKEY_HOST');
+if (!/^[a-z0-9.-]+(:\d+)?$/i.test(host)) throw new Error('Invalid MISSKEY_HOST');
+const miToken = required('MISSKEY_TOKEN');
+const keywords = (process.env.SENSITIVE_KEYWORD ?? 'お清楚ふぉと')
+  .split(',').map(word => word.trim()).filter(Boolean);
 const stateFile = '/data/cursor.json';
+async function request(url: string | URL, init: RequestInit = {}) {
+  const response = await fetch(url, { ...init, redirect: 'error', signal: AbortSignal.timeout(90000) });
+  if (!response.ok) {
+    const error = Object.assign(new Error(new URL(url).pathname + ' HTTP ' + response.status), { status: response.status });
+    const reset = Number(response.headers.get('x-rate-limit-reset')) * 1000;
+    const retry = Number(response.headers.get('retry-after')) * 1000;
+    if (response.status === 429) throw Object.assign(error, { delay: Math.max(reset - Date.now(), retry) });
+    throw error;
+  }
+  return response;
+}
 
 async function xGet(path: string, query: Record<string, string>) {
   const base = 'https://api.x.com/2/' + path;
@@ -51,8 +69,12 @@ async function forward(post: Post, media: Map<string, Media>) {
     files.push(await upload(miToken, photo, url, Boolean(cw || post.possibly_sensitive), item.alt_text));
   }
   text += '\nhttps://x.com/i/web/status/' + post.id;
-  const noteId = await createNote(miToken, text, cw, files);
-  console.log('Forwarded', post.id, noteId);
+  const note = await (await request('https://' + host + '/api/notes/create', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ i: miToken, text, cw, visibility: cw ? 'home' : 'public', ...(files.length ? { fileIds: files } : {}) })
+  })).json();
+  if (!note.createdNote?.id) throw new Error('Missing Misskey note ID');
+  console.log('Forwarded', post.id, note.createdNote.id);
 }
 
 async function poll(cursor: Cursor) {

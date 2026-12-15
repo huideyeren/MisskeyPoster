@@ -5,7 +5,7 @@ A tool for posting on Misskey, including posts with images.
 
 Docker Compose の `post` 1台で、Xの定期取得、OAuth 2.0コールバック、従来のWebhookを実行します。コンテナ内はHTTPの8080番、ホスト側は `127.0.0.1:18080` です。
 
-1. X Developer Consoleで転送元アカウントが所有するアプリの **User authentication settings** を開き、OAuth 2.0を設定します。コールバックURLには `.env` の `X_REDIRECT_URI` と完全に同じURLを登録してください。.env.example では `http://127.0.0.1:18080/callback` を指定しています。
+1. X Developer Consoleで転送元アカウントが所有するアプリの **User authentication settings** を開き、OAuth 2.0を設定します。コールバックURLには `.env` の `X_REDIRECT_URI` と完全に同じURLを登録してください。既定は `http://127.0.0.1:8080/callback` です。
 2. 次のコマンドで設定ファイルを作ります。**Keys and Tokens → OAuth 2.0 Client ID** を `X_CLIENT_ID` に記入します。Web App / Automated App などのconfidential clientは **OAuth 2.0 Client Secret** も `X_CLIENT_SECRET` に記入します。public clientは空欄です。
 3. Misskeyのホスト名と、アカウント情報の読み取り・ドライブ書き込み・ノート作成が可能なトークンを設定します。
 
@@ -13,22 +13,26 @@ Docker Compose の `post` 1台で、Xの定期取得、OAuth 2.0コールバッ�
 (umask 077 && cp -n .env.example .env)
 ```
 
-既存環境では同じComposeプロジェクト名と `/data` のボリュームを引き継ぎます。旧サービス名が `poller` の場合は旧設定で `docker compose stop poller` を実行してから切り替えます。すでに `post` で運用中なら、既存のネットワークとボリューム設定を利用できます。
+初回認証または再認証は運用先のComposeディレクトリで行います。既存のワーカーは先に停止します。
 
 ```sh
+docker compose stop post
 docker compose pull post
-docker compose up -d --no-build post
-docker compose logs --tail=30 -f post
+docker compose run --rm --no-deps -p 127.0.0.1:18080:8080 post node oauth.mts --listen
 ```
 
-認証情報がない場合、ログに出る最新の `https://x.com/i/oauth2/authorize?...` を転送元のアカウントで開き、許可します。URLには認証用のstateが含まれるため共有しないでください。保存が済むと自動で転送を開始します。認証待ちでもWebhookを利用できます。更新トークンが `invalid_grant` で失効した場合もログから再認証します。保存済みの認証が有効なら起動時の操作は不要です。
+認証コマンドの実行中に登録したコールバックURLを直接開くと受信準備を確認できます。端末に表示されたXの認証URLをブラウザで開いて許可すると、自動でコールバックに戻ります。「Xの認証情報を保存しました」と表示されたら転送ワーカーを起動してください。
 
-### Nginx Proxy Manager（NPM）を使用する場合
+公開ドメインで受信する例は `X_REDIRECT_URI=https://post.inokashiraskey.jp/callback` です。ホスト上のHTTPSプロキシから `http://127.0.0.1:18080/callback` に元のHostとクエリを保持して転送します。ローカルのブラウザからプロキシなしで直接受ける場合は、Xと `X_REDIRECT_URI` のループバックURLを既定の8080番にそろえ、上のポート指定を `127.0.0.1:8080:8080` にします。
 
-1. XのCallback URIと `.env` の `X_REDIRECT_URI` を `https://post.inokashiraskey.jp/callback` にそろえます。
-2. `post` をNPMと同じDockerネットワークに接続します。NPMのProxy Hostで `post.inokashiraskey.jp` の転送先を `http`、ホスト名 `post`、ポート `8080` にします。従来の `misskeyposter-auth` 宛てのCustom Locationがあれば変更してください。ホスト上のプロキシからは `http://127.0.0.1:18080` に転送できます。
-3. 外部からはHTTPSを使い、Host・パス・クエリを保持します。認可コードを含む `/callback` のアクセスログは無効にします。Webhookの公開範囲は信頼する送信元に制限してください。
-4. `GET /` は `Hello, World!`、クエリなしの `GET /callback` は認証待ちの有無を返します。後者は登録したホスト名で開いてください。
+公開IPで受信する場合は、例えば `X_REDIRECT_URI=https://203.0.113.10:8080/callback` とし、例のIPを実際の公開IPに置き換えます。そのIPに有効なTLS証明書を持つリバースプロキシで公開IPの8080番を待ち受け、同じホストの `http://127.0.0.1:18080` に転送します。プロキシは公開IPだけにバインドし、元のHost（ポートを含む）とパス・クエリを保持してください。コールバックには認可コードが含まれるので、そのパスのアクセスログは無効にしてください。
+
+ループバックURLを使い、Dockerが別のサーバーで動く場合は、ブラウザを使うPCから `ssh -L 8080:127.0.0.1:18080 user@server` で接続し、そのSSHセッション内で上のコマンドを実行します。手動でURLを貼り付ける従来の方式も `docker compose run --rm --no-deps post node oauth.mts` で利用できます。
+
+```sh
+docker compose up -d --no-build post
+docker compose logs -f post
+```
 
 ユーザートークンと更新トークンは名前付きボリューム内の `/data/x-oauth.json` に保存し、有効期限前に自動更新します。既存の転送済みIDは同じボリュームから引き継ぎます。アクセス許可を取り消した場合は再認証してください。[X公式のOAuth 2.0手順](https://docs.x.com/fundamentals/authentication/oauth-2-0/authorization-code)・[Owned Readの適用条件](https://docs.x.com/x-api/getting-started/pricing)
 

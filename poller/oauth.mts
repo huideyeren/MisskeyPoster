@@ -8,12 +8,10 @@ if (!clientId) throw new Error('Missing X_CLIENT_ID');
 const tokenFile = '/data/x-oauth.json';
 const localCallback = 'http://127.0.0.1:8080/callback';
 const redirectUri = process.env.X_REDIRECT_URI || localCallback;
-export const redirect = URL.parse(redirectUri);
+const redirect = URL.parse(redirectUri);
 if (!redirect || redirect.origin + '/callback' !== redirectUri ||
-    (redirect.protocol !== 'https:' && redirectUri !== localCallback && redirectUri !== 'http://127.0.0.1:18080/callback'))
-  throw new Error('X_REDIRECT_URI must be an HTTPS URL ending in /callback or a loopback callback on port 8080 or 18080');
-
-export class AuthorizationRequired extends Error {}
+    (redirect.protocol !== 'https:' && redirectUri !== localCallback))
+  throw new Error('X_REDIRECT_URI must be an HTTPS URL ending in /callback or the default loopback URL');
 
 type Session = { clientId: string, access: string, refresh: string, expires: number };
 
@@ -25,8 +23,6 @@ async function exchange(params: URLSearchParams, previousRefresh?: string): Prom
   const response = await fetch('https://api.x.com/2/oauth2/token', {
     method: 'POST', headers, body: params, redirect: 'error', signal: AbortSignal.timeout(30000)
   });
-  if (previousRefresh && response.status === 400 && (await response.json().catch(() => null))?.error === 'invalid_grant')
-    throw new AuthorizationRequired();
   if (!response.ok) throw new Error('X token exchange HTTP ' + response.status +
     (response.status === 400 ? ' — run the authorization command again if consent has expired' : ''));
   const result = await response.json();
@@ -46,19 +42,17 @@ export async function accessToken(forceRefresh = false) {
   try {
     session = JSON.parse(await readFile(tokenFile, 'utf8'));
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw new AuthorizationRequired();
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw new Error('Run the X authorization command first (see README)');
     throw error;
   }
-  if (session.clientId !== clientId || !session.refresh) throw new AuthorizationRequired();
+  if (session.clientId !== clientId || !session.refresh) throw new Error('Run X authorization for this client');
   if (forceRefresh || session.expires <= Date.now() + 60000) {
     session = await exchange(new URLSearchParams({ grant_type: 'refresh_token', refresh_token: session.refresh }), session.refresh);
   }
   return session.access;
 }
 
-export function beginAuthorization() {
-  const { promise: completed, resolve } = Promise.withResolvers<void>();
-  let processing = false;
+if (import.meta.main) {
   const verifier = randomBytes(48).toString('base64url');
   const state = randomBytes(32).toString('base64url');
   const url = new URL('https://x.com/i/oauth2/authorize');
@@ -71,23 +65,11 @@ export function beginAuthorization() {
     const code = callback.searchParams.get('code');
     if (callback.origin + callback.pathname !== redirectUri || callback.searchParams.get('state') !== state || !code)
       throw new Error('Invalid callback URL, state, or authorization code');
-    if (processing) throw new Error('Authorization already in progress');
-    processing = true;
-    try {
-      await exchange(new URLSearchParams({ grant_type: 'authorization_code', redirect_uri: redirectUri,
-        code_verifier: verifier, code }));
-    } catch (error) {
-      processing = false;
-      throw error;
-    }
+    await exchange(new URLSearchParams({ grant_type: 'authorization_code', redirect_uri: redirectUri,
+      code_verifier: verifier, code }));
     console.log('Xの認証情報を保存しました。');
-    resolve();
   }
-  return { instructions, authorize, completed, state };
-}
 
-if (import.meta.main) {
-  const { instructions, authorize, state } = beginAuthorization();
   if (process.argv.includes('--listen')) {
     let processing = false;
     const server = createServer(async (req, res) => {
